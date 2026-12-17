@@ -1,85 +1,167 @@
-"""InvoiceFlow AI v0.1 — text invoice extraction demo."""
+"""InvoiceFlow AI v0.2 — upload OCR + LLM extraction + validation dashboard."""
+from __future__ import annotations
+
+import hashlib
+import hmac
 import json
 import os
-import hmac
+from pathlib import Path
+
 import streamlit as st
-from invoice_engine import extract_invoice, validate_amounts
 
-st.set_page_config(page_title="InvoiceFlow AI", page_icon="🧾", layout="wide")
-st.title("🧾 InvoiceFlow AI")
-st.caption("Intelligent Invoice Extraction & Validation • Versi 0.1")
-st.info("Demo pembelajaran: gunakan invoice fiktif. Data dikirim ke penyedia API saat dianalisis. Belum mendukung PDF/gambar atau penyimpanan permanen.")
+from document_reader import DocumentReadError, read_document
+from invoice_engine import InvoiceExtractionError, build_report, extract_invoice, format_money, validate_invoice
+
+st.set_page_config(page_title='InvoiceFlow AI | Document Intelligence', page_icon='🧾', layout='wide')
 
 
-def secret(name):
+def get_secret(name: str) -> str:
     try:
-        return st.secrets.get(name) or os.getenv(name, "")
+        value = st.secrets.get(name)
+        if value:
+            return str(value)
     except Exception:
-        return os.getenv(name, "")
+        pass
+    return os.environ.get(name, '')
 
-api_key = secret("GROQ_API_KEY")
-app_password = secret("APP_PASSWORD")
-if not api_key or not app_password:
-    st.error("Konfigurasi GROQ_API_KEY dan APP_PASSWORD di Streamlit Secrets terlebih dahulu.")
+
+api_key = get_secret('GROQ_API_KEY')
+app_password = get_secret('APP_PASSWORD')
+
+st.sidebar.title('🧾 InvoiceFlow AI')
+st.sidebar.caption('Invoice Intelligence • Version 0.2')
+
+if not app_password:
+    st.error('APP_PASSWORD belum disetel di Streamlit Secrets.')
     st.stop()
 
-pw = st.sidebar.text_input("Password Demo", type="password")
-if not hmac.compare_digest(pw, app_password):
-    st.warning("Masukkan password demo di sidebar untuk melanjutkan.")
+if not st.session_state.get('authenticated', False):
+    with st.sidebar.form('login_form'):
+        entered = st.text_input('Password Demo', type='password')
+        login = st.form_submit_button('Masuk', use_container_width=True)
+    if login:
+        if hmac.compare_digest(entered, app_password):
+            st.session_state.authenticated = True
+            st.rerun()
+        else:
+            st.sidebar.error('Password salah.')
+    st.title('🧾 InvoiceFlow AI')
+    st.info('Masukkan password demo di sidebar untuk membuka aplikasi.')
     st.stop()
 
-if "invoice_result" not in st.session_state:
-    st.session_state.invoice_result = None
+page = st.sidebar.radio('Menu', ['🔎 Invoice Analyzer', '📚 About & Limitations'])
+if st.sidebar.button('Keluar'):
+    for name in ('authenticated','report','ocr_text','ocr_meta'):
+        st.session_state.pop(name, None)
+    st.rerun()
 
-SAMPLE = """INVOICE (DEMO / DATA FIKTIF)
-Vendor: PT Nusantara Alat Kantor
-No. Invoice: INV-2026-001
-Tanggal: 2026-12-01
-Mata uang: IDR
-1. Buku Catatan | qty: 2 | harga satuan: 25000 | jumlah: 50000
-2. Pulpen | qty: 3 | harga satuan: 10000 | jumlah: 30000
-Subtotal: 80000
-PPN: 8800
-Total: 88800
-"""
+if page == '📚 About & Limitations':
+    st.title('📚 Tentang InvoiceFlow AI')
+    st.write('InvoiceFlow AI v0.2 adalah demonstrasi Intelligent Document Processing menggunakan OCR lokal, Groq LLM, dan aturan validasi Python.')
+    st.markdown('**Alur kerja:** TXT/PDF/Gambar → teks/OCR → Groq Structured Outputs → pemeriksaan aritmetika → JSON/CSV.')
+    st.warning('Pakai **invoice fiktif** untuk demo. Teks dokumen dikirim ke API Groq ketika tombol Analisis ditekan. Tidak ada database yang menyimpan berkas, tetapi penyedia API memiliki kebijakan datanya sendiri.')
+    st.info('Validasi aritmetika tidak memverifikasi keaslian invoice, identitas vendor, atau status pembayaran. Hasil OCR dan AI dapat keliru dan harus diperiksa manual.')
+    st.caption('Batas: TXT/PDF/PNG/JPG/JPEG; maksimal 10 MB; maksimal 5 halaman PDF. PDF berbasis teks diproses tanpa OCR; scan memerlukan Tesseract.')
+    st.stop()
 
-with st.form("invoice_form"):
-    invoice_text = st.text_area("Tempel teks invoice", value=SAMPLE, height=250,
-                               help="Versi 0.1 hanya membaca teks yang ditempel.")
-    submitted = st.form_submit_button("✨ Analisis Invoice", type="primary")
+st.title('🧾 InvoiceFlow AI — Document Analyzer')
+st.caption('Upload invoice, ekstrak data dengan AI, lalu periksa total tagihan menggunakan Python.')
 
-if submitted:
-    st.session_state.invoice_result = None
-    with st.spinner("AI sedang mengekstrak invoice..."):
+if not api_key:
+    st.error('GROQ_API_KEY belum disetel di Streamlit Secrets.')
+    st.stop()
+
+mode = st.radio('Sumber invoice', ['🧪 Teks Demo / Manual', '📁 Upload PDF / Foto / TXT'], horizontal=True)
+filename, invoice_text, meta = 'manual', '', {'source':'Manual','pages':1,'ocr_pages':0}
+
+if mode.startswith('🧪'):
+    demo_path = Path(__file__).parent / 'sample_data' / 'demo_invoice.txt'
+    demo_text = demo_path.read_text(encoding='utf-8') if demo_path.exists() else ''
+    invoice_text = st.text_area('Teks invoice', value=demo_text, height=265, help='Gunakan data fiktif. Data akan dikirim ke Groq saat dianalisis.')
+else:
+    upload = st.file_uploader('Upload PDF, PNG, JPG, JPEG atau TXT (maksimal 10 MB)', type=['pdf','png','jpg','jpeg','txt'])
+    if upload is not None:
+        filename = upload.name
         try:
-            result = extract_invoice(invoice_text, api_key)
-            checks = validate_amounts(result)
-            st.session_state.invoice_result = {"invoice": result, "validation": checks}
-            st.success("Ekstraksi selesai. Periksa kembali hasil AI dengan dokumen asli.")
-        except Exception as exc:
-            st.error(f"Analisis gagal ({type(exc).__name__}). Periksa Secrets, kuota API, atau format respons.")
+            invoice_text, meta = read_document(upload.name, upload.getvalue())
+            st.success(f'Teks terbaca: {len(invoice_text)} karakter | Sumber: {meta["source"]} | OCR: {meta["ocr_pages"]} halaman')
+            with st.expander('Lihat teks hasil ekstraksi / OCR (periksa sebelum kirim ke AI)'):
+                st.text_area('Teks sumber', invoice_text, height=240, disabled=True)
+        except DocumentReadError as exc:
+            st.error(str(exc))
+            invoice_text = ''
 
-if st.session_state.invoice_result:
-    report = st.session_state.invoice_result
-    data = report["invoice"]
-    st.subheader("📋 Data Invoice")
-    a, b, c = st.columns(3)
-    a.metric("Vendor", data.get("vendor") or "Tidak ditemukan")
-    b.metric("No. Invoice", data.get("invoice_number") or "Tidak ditemukan")
-    c.metric("Tanggal", data.get("invoice_date") or "Tidak ditemukan")
-    st.write("**Mata uang:**", data.get("currency") or "Tidak ditemukan")
-    st.dataframe(data.get("items", []), use_container_width=True)
-    st.write("**Subtotal:**", data.get("subtotal"))
-    st.write("**Pajak:**", data.get("tax"))
-    st.write("**Total:**", data.get("total"))
-    st.subheader("🔍 Pemeriksaan Aritmetika")
-    for check in report["validation"]:
-        icon = "✅" if check["ok"] is True else "❌" if check["ok"] is False else "⚪"
-        st.write(f"{icon} **{check['name']}** — {check['detail']}")
-    st.caption("Pemeriksaan aritmetika bukan verifikasi keaslian invoice atau kecocokan dengan pesanan.")
-    st.download_button("⬇️ Download Laporan JSON",
-                       data=json.dumps(report, ensure_ascii=False, indent=2),
-                       file_name="invoiceflow_report.json", mime="application/json")
+st.warning('Gunakan invoice demo/fiktif. Jangan mengunggah dokumen finansial nyata atau informasi pribadi pada demo publik.')
+# If the input changes, avoid displaying the report from an unrelated invoice.
+source_fingerprint = hashlib.sha256((filename + '\n' + invoice_text).encode('utf-8')).hexdigest()
+if st.session_state.get('source_fingerprint') != source_fingerprint:
+    st.session_state.pop('report', None)
+    st.session_state.source_fingerprint = source_fingerprint
+if st.button('✨ Analisis Invoice', type='primary', disabled=not bool(invoice_text.strip())):
+    # Clear stale results before a new attempt.
+    st.session_state.pop('report', None)
+    with st.spinner('Mengekstrak informasi invoice dengan Groq AI...'):
+        try:
+            invoice = extract_invoice(invoice_text, api_key)
+            validation = validate_invoice(invoice)
+            st.session_state.report = build_report(invoice, validation, {'filename':filename, **meta})
+        except InvoiceExtractionError as exc:
+            st.error(str(exc))
+
+report = st.session_state.get('report')
+if report:
+    inv, val = report['invoice'], report['validation']
+    st.divider()
+    st.subheader('🔎 Hasil Ekstraksi')
+    a,b,c = st.columns(3)
+    a.metric('Vendor', inv.get('vendor') or 'Tidak tersedia')
+    b.metric('Nomor invoice', inv.get('invoice_number') or 'Tidak tersedia')
+    c.metric('Total tertera', format_money(inv.get('total'), inv.get('currency') or 'IDR'))
+    st.write('**Tanggal:**', inv.get('invoice_date') or 'Tidak tersedia')
+    st.write('**Mata uang:**', inv.get('currency') or 'Tidak tersedia')
+
+    st.subheader('📦 Item Invoice')
+    if inv.get('items'):
+        rows = []
+        for item in inv['items']:
+            rows.append({
+                'Deskripsi': item.get('description',''),
+                'Jumlah': item.get('quantity'),
+                'Harga satuan': item.get('unit_price'),
+                'Total baris': item.get('line_total'),
+            })
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+    else:
+        st.info('Tidak ada item yang berhasil diekstrak.')
+
+    st.subheader('🧮 Pemeriksaan Aritmetika')
+    if val['status'] == 'Aritmetika cocok':
+        st.success('Aritmetika cocok menurut data yang diekstrak. Tetap lakukan verifikasi dokumen.')
+    elif val['issues']:
+        st.error(val['status'])
+    else:
+        st.warning(val['status'])
+    for item in val['issues']:
+        st.error('❌ ' + item)
+    for item in val['warnings']:
+        st.warning('⚠️ ' + item)
+
+    x,y,z = st.columns(3)
+    x.metric('Subtotal tertera', format_money(inv.get('subtotal'), inv.get('currency') or 'IDR'))
+    y.metric('Pajak tertera', format_money(inv.get('tax'), inv.get('currency') or 'IDR'))
+    z.metric('Total tertera', format_money(inv.get('total'), inv.get('currency') or 'IDR'))
+
+    st.subheader('⬇️ Ekspor Laporan')
+    st.download_button('Download JSON', json.dumps(report,ensure_ascii=False,indent=2), file_name='invoiceflow_report.json', mime='application/json')
+    import csv
+    from io import StringIO
+    out = StringIO()
+    writer = csv.DictWriter(out, fieldnames=['description','quantity','unit_price','line_total'])
+    writer.writeheader()
+    writer.writerows(inv.get('items', []))
+    st.download_button('Download Item CSV', out.getvalue().encode('utf-8-sig'), file_name='invoiceflow_items.csv', mime='text/csv')
+    with st.expander('Lihat JSON hasil AI'):
+        st.json(inv)
 
 st.divider()
-st.caption("InvoiceFlow AI • Python • Streamlit • Groq • Human review required")
+st.caption('InvoiceFlow AI v0.2 | OCR + Structured Outputs + Python Validation | Educational demo')
