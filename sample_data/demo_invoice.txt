@@ -1,10 +1,17 @@
-INVOICE (DEMO / DATA FIKTIF)
-Vendor: PT Nusantara Alat Kantor
-No. Invoice: INV-2026-001
+INVOICE
+PT Nusantara Alat Kantor
+Invoice No: INV-2026-001
 Tanggal: 2026-12-01
 Mata uang: IDR
-1. Buku Catatan | qty: 2 | harga satuan: 25000 | jumlah: 50000
-2. Pulpen | qty: 3 | harga satuan: 10000 | jumlah: 30000
+
+Item                Qty   Harga Satuan   Jumlah
+Buku Catatan          2        25000     50000
+Pulpen                3        10000     30000
+
 Subtotal: 80000
-PPN: 8800
+Pajak: 8800
+Ongkos kirim: 0
+Diskon: 0
 Total: 88800
+
+Dokumen latihan fiktif, bukan transaksi nyata.
