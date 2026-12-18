@@ -1,93 +1,128 @@
-[README.md](https://github.com/user-attachments/files/36509204/README.md)
-# 🧾 InvoiceFlow AI 0.2 — Invoice Document Intelligence
+[README.md](https://github.com/user-attachments/files/36554551/README.md)
+# 🧾 InvoiceFlow AI 0.3 — Human-in-the-Loop Invoice Intelligence
 
-**Extract. Validate. Simplify.**
+**Extract. Review. Validate.**
 
-A portfolio demo that converts **typed invoice text, PDF documents, and images** into structured JSON, then checks invoice arithmetic with deterministic Python rules.
+Portfolio prototype that reads fictional invoices from **TXT, PDF, scanned PDF, or JPG/PNG**, extracts structured invoice fields with **Groq GPT-OSS**, and lets a person **correct the extracted data before exporting a reviewed report**.
 
-> Privacy: **Use fictional/synthetic invoice data.** The application performs OCR locally, then sends extracted text to Groq when the user clicks **Analyze**. No customer files are intentionally persisted. The prototype is not a payment authorization system.
+This project demonstrates a real engineering separation: OCR/document parsing, LLM extraction, deterministic numeric validation, and a human-review workflow with an auditable diff.
 
-## Features
+## What's new in 0.3
 
-- `.txt` text / `.pdf` files / `.png`, `.jpg`, `.jpeg` images
-- PDF native-text extraction with PyMuPDF; Tesseract fallback for scanned pages
-- Image OCR with Tesseract (English model; Indonesian invoice numbers usually work, but always inspect OCR)
-- Groq LLM (`openai/gpt-oss-20b`) with strict structured JSON schema
-- Vendor, invoice number, date, currency, line items, subtotal, tax, shipping, discount and total extraction
-- Decimal-based line-item and total checks
-- JSON report export and item CSV download
-- Streamlit white/teal UI and password-protected demo access
-- Automated Python tests using pytest
+- **Editable invoice header:** vendor, invoice number, date, currency, subtotal, tax, shipping, discount, total.
+- **Editable line items:** add, remove, or correct descriptions, quantities, prices, and line totals with Streamlit's `st.data_editor`.
+- **Revalidation after review:** rerun the existing `validate_invoice()` arithmetic rules without a second API request.
+- **Change audit:** record the values that differ between AI extraction and the reviewed invoice, with UTC review time and optional reviewer notes.
+- **Reviewed JSON + line-item CSV + audit CSV:** exports are enabled only after pressing **Save Corrections & Revalidate**.
+- **Safer numeric handling:** missing fields stay `null`, invalid/negative amounts are blocked, maximum two decimal places, and CSV text is protected from spreadsheet formula injection.
+- **41 local unit tests** (22 human-review tests and 19 existing extraction/OCR tests).
 
-## Repository structure
+## Processing pipeline
 
 ```text
-invoiceflow-ai/
-├── streamlit_app.py          # Streamlit UI
-├── invoice_engine.py        # Groq extraction and math checks
-├── document_reader.py       # PDF/image/TXT parsing and OCR
-├── requirements.txt         # Python packages
-├── packages.txt             # Linux Tesseract dependencies
-├── .streamlit/config.toml   # App theme
-├── .gitignore
-├── sample_data/
-│   ├── demo_invoice.txt
-│   ├── demo_invoice.pdf
-│   └── demo_invoice.png
-├── tests/
-│   ├── test_invoice_engine.py
-│   └── test_document_reader.py
-└── .github/workflows/ci.yml # GitHub Actions
+TXT / PDF / JPEG / PNG  ──> document_reader.py (PyMuPDF / Tesseract)
+                                       │
+                                       ▼
+                         Groq structured JSON extraction
+                             (invoice_engine.py)
+                                       │
+                                       ▼
+                     Original AI result + arithmetic check
+                                       │
+                                       ▼
+                        HUMAN EDIT + REVIEW CONFIRMATION
+                                (review_engine.py)
+                                       │
+                                       ▼
+                       Deterministic Python revalidation
+                                       │
+                                       ▼
+                           Reviewed JSON / CSV + audit
 ```
+
+## Files
+
+| File | Responsibility |
+|---|---|
+| `streamlit_app.py` | Demo login, upload, AI extraction, editable review UI, exports |
+| `document_reader.py` | Text extraction and OCR for PDF/image/TXT |
+| `invoice_engine.py` | Groq JSON-schema extraction and invoice arithmetic validation |
+| `review_engine.py` | Normalize edits, track changes, build reviewed reports |
+| `tests/test_review_engine.py` | Unit tests for changes, precision, missing values, errors, CSV safety |
+| `tests/test_invoice_engine.py` | Original validation and mocked Groq tests |
+| `tests/test_document_reader.py` | Original document parsing tests |
+| `sample_data/` | Fictional sample invoice in TXT, PDF, PNG |
+| `.github/workflows/ci.yml` | Automated unit tests via GitHub Actions |
 
 ## Run locally
 
 ```bash
 python -m venv .venv
-# Activate the environment first
-pip install -r requirements.txt
-# Install the `tesseract` binary separately (Streamlit Cloud uses packages.txt)
+# Activate the environment first.
+python -m pip install -r requirements.txt
+# Install the system Tesseract OCR executable separately.
 streamlit run streamlit_app.py
 ```
 
-Create local `.streamlit/secrets.toml` (NEVER commit this file):
+Create a **local-only** `.streamlit/secrets.toml` (do NOT commit):
 
 ```toml
-GROQ_API_KEY = "your-groq-key"
-APP_PASSWORD = "your-private-demo-password"
+GROQ_API_KEY = "your-groq-api-key"
+APP_PASSWORD = "a-private-demo-password"
 ```
 
-## Streamlit Community Cloud
+For **Streamlit Community Cloud**, use your existing `invoiceflow-ai` repository, main file `streamlit_app.py`, and set both values in **App settings → Secrets**. `packages.txt` installs Linux OCR dependencies.
 
-Deploy your existing GitHub repository with main file `streamlit_app.py`. Put `GROQ_API_KEY` and `APP_PASSWORD` in **App settings → Secrets**. Put Tesseract Linux packages in `packages.txt`, not in `requirements.txt`.
+## First demo test
+
+1. Login with your password.
+2. Choose **Demo / Manual Text** or upload `sample_data/demo_invoice.pdf` / `.png`.
+3. Press **Analyze with Groq AI**.
+4. Open **Corrections & Confirmation**. Verify vendor, invoice number, items, tax, and total against the fictional source.
+5. To see the audit work, deliberately change **Total** from `88800` to `90000`, then click **Save Corrections & Revalidate**.
+6. The app should flag an **arithmetic mismatch** and record `total` as changed.
+7. Correct it back to `88800`, save again, and download the **Reviewed JSON**, **Item CSV**, and **Audit CSV**.
+
+Example fictional invoice:
+
+| Field | Value |
+|---|---|
+| Vendor | PT Nusantara Alat Kantor |
+| Invoice number | INV-2026-001 |
+| Two note books | 2 × Rp25,000 |
+| Pens | 3 × Rp10,000 |
+| Subtotal | Rp80,000 |
+| Tax (fictional example) | Rp8,800 |
+| Shipping / discount | 0 |
+| Total | Rp88,800 |
 
 ## Tests
 
 ```bash
 python -m pytest -q
+python -m compileall -q streamlit_app.py review_engine.py invoice_engine.py document_reader.py
 ```
 
-These tests validate local extraction, mathematical verification, and mocked LLM responses. Real Groq calls must be tested with your own API key and quota.
+Tests use fake invoice data and mocked LLM output. They **do not** prove the production website, real Groq API call, or OCR accuracy on arbitrary scanned invoices.
 
-## Demo examples
+## Security & limitations
 
-Upload `sample_data/demo_invoice.pdf` or `sample_data/demo_invoice.png`, or select the prefilled text. Expected vendor: **PT Nusantara Alat Kantor**, invoice number **INV-2026-001**, total **Rp88.800**. The sample uses fictitious tax values strictly for arithmetic demonstration.
-
-## Limitations
-
-- OCR can misread decimal separators or invoice quantities. Always inspect the extracted text and validate against the original document.
-- Mathematical consistency does NOT authenticate an invoice, vendor, tax treatment, or payment status.
-- No human-in-the-loop editing, batch upload, or persistent database yet; those are planned upgrades.
-- 10MB/file, at most 5 PDF pages, 20MP image cap.
-- Password demo is shared access, not multi-user authentication.
+- **Use fictional invoices only.** OCR is performed locally in the Streamlit app, but the resulting text is sent to Groq when the user clicks Analyze.
+- Raw documents are not intentionally written to disk; extracted data and review changes are kept in session memory and lost when the session ends.
+- Reviewed JSON contains both the **original AI extraction** and **corrected values**. Protect exported data.
+- The demo login is one shared password, **not** role-based authentication, a persistent audit system, or a real approval workflow.
+- Validation checks numeric consistency only. It **does not** prove document authenticity, supplier identity, tax compliance, or payment status.
+- User changes are recorded as a **difference against the original AI extraction**, not a complete immutable sequence of every edit.
+- OCR is fallible; default Tesseract language is English (`eng`). PDF input is limited to 5 pages, 10 MB, and 20 MP for images.
+- Numbers must be entered without thousand separators, e.g., `25000`; `25000.50` is permitted. Empty means unknown; `0` means explicit zero.
+- Tesseract scanning in a public demo can be compute-intensive; upload restrictions do not fully mitigate untrusted-file risk.
 
 ## Roadmap
 
-- **0.2 (current):** OCR and PDF/photo uploads
-- **0.3:** Human correction panel and audit log
-- **0.4:** Batch processing and multi-invoice dashboard
-- **0.5:** Structured extraction evaluation, CI and human-review metrics
+- **0.1** — Invoice text extraction + Python arithmetic validation
+- **0.2** — PDF/image upload and local Tesseract OCR
+- **0.3** — Editable corrections, human confirmation, revalidation, review audit exports
+- **0.4** — Multi-invoice batch processing with a per-document work queue
+- **0.5** — Evaluation dataset, field-level extraction accuracy, and operational metrics
 
-## Tech stack
-
-Python • Streamlit • Groq API • GPT-OSS 20B • PyMuPDF • Tesseract • Pillow • Pytest
+**Tech stack:** Python • Streamlit • PyMuPDF • Tesseract OCR • Groq GPT-OSS • JSON Schema • Decimal • Pytest • GitHub Actions
