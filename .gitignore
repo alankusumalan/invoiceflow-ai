@@ -1,8 +1,11 @@
 .env
 .env.*
+!.env.example
 .streamlit/secrets.toml
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 .pytest_cache/
 invoiceflow_report.json
+invoiceflow_items.csv
+uploads/
